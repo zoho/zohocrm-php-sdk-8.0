@@ -140,31 +140,32 @@ class DBStore implements TokenStore
         }
         $oauthToken = $token;
         $param = null;
+        $values = array();
         $query = "update " . $this->tableName . " set ";
         if ($oauthToken->getUserSignature() != null)
         {
             $name = $oauthToken->getUserSignature()->getName();
             if ($name != null && strlen($name) > 0)
             {
-                $query .= $this->setToken($oauthToken) . " where user_name = ?";
+                $query .= $this->setToken($oauthToken, $values) . " where user_name = ?";
                 $param = $name;
             }
         }
         elseif ($oauthToken->getAccessToken() != null && strlen($oauthToken->getAccessToken()) > 0 && $oauthToken->getClientId() == null && $oauthToken->getClientSecret() == null)
         {
-            $query .= $this->setToken($oauthToken) . " where access_token = ?";
+            $query .= $this->setToken($oauthToken, $values) . " where access_token = ?";
             $param = $oauthToken->getAccessToken();
         }
         elseif ((($oauthToken->getRefreshToken() != null && strlen($oauthToken->getRefreshToken()) > 0) || ($oauthToken->getGrantToken() != null && strlen($oauthToken->getGrantToken()) > 0)) && $oauthToken->getClientId() != null && $oauthToken->getClientSecret() != null)
         {
             if ($oauthToken->getGrantToken() != null && strlen($oauthToken->getGrantToken()) > 0)
             {
-                $query .= $this->setToken($oauthToken) . " where grant_token = ?";
+                $query .= $this->setToken($oauthToken, $values) . " where grant_token = ?";
                 $param = $oauthToken->getGrantToken();
             }
             else if ($oauthToken->getRefreshToken() != null && strlen($oauthToken->getRefreshToken())> 0)
             {
-                $query .= $this->setToken($oauthToken) . " where refresh_token = ?";
+                $query .= $this->setToken($oauthToken, $values) . " where refresh_token = ?";
                 $param = $oauthToken->getRefreshToken();
             }
         }
@@ -175,7 +176,8 @@ class DBStore implements TokenStore
             $rowaffected = false;
             $connection = $this->getMysqlConnection();
             $stmt  = $connection->prepare($query);
-            $stmt->bind_param('s', $param);
+            array_push($values, $param);
+            $stmt->bind_param(str_repeat('s', count($values)), ...$values);
             $stmt->execute();
             if ($stmt->affected_rows > 0)
             {
@@ -464,55 +466,55 @@ class DBStore implements TokenStore
         }
     }
 
-    private function setToken(OAuthToken $oauthToken)
+    private function setToken(OAuthToken $oauthToken, array &$values)
     {
         $query = array();
+        $add = function ($column, $value) use (&$query, &$values)
+        {
+            array_push($query, $column . "=?");
+            array_push($values, strval($value));
+        };
         if ($oauthToken->getUserSignature() != null)
         {
             $name = $oauthToken->getUserSignature()->getName();
             if ($name != null && strlen($name) > 0)
             {
-                array_push($query, $this->setTokenInfo(Constants::USER_NAME, $name));
+                $add(Constants::USER_NAME, $name);
             }
         }
         if ($oauthToken->getClientId() != null)
         {
-            array_push($query, $this->setTokenInfo(Constants::CLIENT_ID, $oauthToken->getClientId()));
+            $add(Constants::CLIENT_ID, $oauthToken->getClientId());
         }
         if ($oauthToken->getClientSecret() != null)
         {
-            array_push($query, $this->setTokenInfo(Constants::CLIENT_SECRET, $oauthToken->getClientSecret()));
+            $add(Constants::CLIENT_SECRET, $oauthToken->getClientSecret());
         }
         if ($oauthToken->getRefreshToken() != null)
         {
-            array_push($query, $this->setTokenInfo(Constants::REFRESH_TOKEN, $oauthToken->getRefreshToken()));
+            $add(Constants::REFRESH_TOKEN, $oauthToken->getRefreshToken());
         }
         if ($oauthToken->getAccessToken() != null)
         {
-            array_push($query, $this->setTokenInfo(Constants::ACCESS_TOKEN, $oauthToken->getAccessToken()));
+            $add(Constants::ACCESS_TOKEN, $oauthToken->getAccessToken());
         }
         if ($oauthToken->getGrantToken() != null)
         {
-            array_push($query, $this->setTokenInfo(Constants::GRANT_TOKEN, $oauthToken->getGrantToken()));
+            $add(Constants::GRANT_TOKEN, $oauthToken->getGrantToken());
         }
         if ($oauthToken->getExpiresIn() != null)
         {
-            array_push($query, $this->setTokenInfo(Constants::EXPIRY_TIME, $oauthToken->getExpiresIn()));
+            $add(Constants::EXPIRY_TIME, $oauthToken->getExpiresIn());
         }
         if ($oauthToken->getRedirectURL() != null)
         {
-            array_push($query, $this->setTokenInfo(Constants::REDIRECT_URL, $oauthToken->getRedirectURL()));
+            $add(Constants::REDIRECT_URL, $oauthToken->getRedirectURL());
         }
         if ($oauthToken->getAPIDomain() != null)
-		{
-            array_push($query, $this->setTokenInfo(Constants::API_DOMAIN, $oauthToken->getAPIDomain()));
-		}
+        {
+            $add(Constants::API_DOMAIN, $oauthToken->getAPIDomain());
+        }
         return join(",", $query);
-    }
-
-    public function setTokenInfo($key, $value)
-    {
-        return $key . "='" . $value . "'";
     }
 
     private function generateId()

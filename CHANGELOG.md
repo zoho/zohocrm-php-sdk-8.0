@@ -2,6 +2,31 @@
 
 All notable changes to the Zoho CRM PHP SDK 8.0 (`zohocrm/php-sdk-8.0`) are documented in this file.
 
+## [8.0.0]
+
+### Breaking changes
+
+| Removed | Replacement |
+|---|---|
+| `DBStore::setTokenInfo($key, $value)` | None. `DBStore::saveToken()` binds token values itself. |
+
+### Security
+
+- **SQL injection in `DBStore::saveToken()`.**
+  The `UPDATE` statement was built by concatenating token values (access/refresh/grant tokens, client secret, redirect URL, API domain, user name) into the SQL string without escaping. All values are now bound as prepared-statement parameters. The public `DBStore::setTokenInfo()` helper, which produced the unescaped fragments, has been removed.
+
+### Behaviour
+
+- Token values containing quotes or backslashes are now saved exactly as given when an existing row is updated. Previously a single quote could make `saveToken()` throw an `SDKException`, and a backslash could be read as an escape sequence, so a different value was stored.
+
+### Upgrade
+
+```sh
+composer require zohocrm/php-sdk-8.0:8.0.0
+```
+
+Remove any calls to `DBStore::setTokenInfo()`.
+
 ## [7.0.0]
 
 ### Breaking changes
