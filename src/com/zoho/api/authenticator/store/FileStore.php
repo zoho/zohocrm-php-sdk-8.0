@@ -25,27 +25,23 @@ class FileStore implements TokenStore
     public function __construct($filePath)
     {
         $this->filePath = trim($filePath);
-        $csvWriter = fopen($this->filePath, 'a');//opens file in append mode
-        $isCreate = false;
-        if (trim(file_get_contents($this->filePath)) == false)
+        $handle = $this->lockFile('c+', LOCK_EX);
+        try
         {
-            $isCreate = true;
-            fwrite($csvWriter, implode(",", $this->headers));
-        }
-        fclose($csvWriter);
-        if(!$isCreate)
-		{
-            $allContents = [];
-            $csvReader = file($this->filePath, FILE_IGNORE_NEW_LINES);
-            $headers = str_getcsv($csvReader[0]);
-            if(sizeof($headers) == 9)
+            $csvReader = $this->readLines($handle);
+            if (trim(implode('', $csvReader)) === '')
             {
+                $this->writeFile($handle, implode(",", $this->headers));
+            }
+            elseif (sizeof($this->parseRow($csvReader[0])) == 9)
+            {
+                $allContents = [];
                 $allContents[0] = implode(",", $this->headers) . "\n";
                 for($index = 1; $index < sizeof($csvReader); $index++)
                 {
-                    $nextRecord = str_getcsv($csvReader[$index]);
+                    $nextRecord = $this->parseRow($csvReader[$index]);
                     array_push($nextRecord, null);
-                    $allContents[$index] = implode(",", $nextRecord) . "\n";
+                    $allContents[$index] = $this->formatRow($nextRecord) . "\n";
                 }
                 $last = $allContents[sizeof($allContents) - 1];
                 $lastNewlinePosition = strrpos($last, "\n");
@@ -54,9 +50,13 @@ class FileStore implements TokenStore
                     $last = substr_replace($last, '', $lastNewlinePosition, 1);
                 }
                 $allContents[sizeof($allContents) - 1] = $last;
-                file_put_contents($this->filePath, $allContents);
+                $this->writeFile($handle, implode('', $allContents));
             }
-		}
+        }
+        finally
+        {
+            fclose($handle);
+        }
     }
 
     public function findToken(Token $token)
@@ -67,13 +67,13 @@ class FileStore implements TokenStore
         }
         try
         {
-            $csvReader = file($this->filePath, FILE_IGNORE_NEW_LINES);
+            $csvReader = $this->readFile();
             $oauthToken = $token;
             $isRowPresent = false;
             for($index = 1; $index < sizeof($csvReader); $index++)
             {
                 $allContents = $csvReader[$index];
-                $nextRecord = str_getcsv($allContents);
+                $nextRecord = $this->parseRow($allContents);
                 if (sizeof($nextRecord) > 1)
                 {
                     $isRowPresent = $this->checkCondition($oauthToken, $nextRecord);
@@ -102,14 +102,24 @@ class FileStore implements TokenStore
         {
             return;
         }
+        $handle = null;
         try 
         {
             $oauthToken = $token;
-            $allContents = file($this->filePath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            // Reject line breaks before touching the file or the token.
+            $this->formatRow($this->setToken($oauthToken));
+            // Held until the new content is written, so no other process can take the same ID or drop this row.
+            $handle = $this->lockFile('c+', LOCK_EX);
+            $allContents = array_values(array_filter($this->readLines($handle), 'strlen'));
+            if (empty($allContents))
+            {
+                $allContents[] = implode(",", $this->headers);
+            }
+            $newID = null;
             $isRowPresent = false;
             for ($index = 1; $index < sizeof($allContents); $index++)
             {
-                $nextRecord = str_getcsv($allContents[$index]);
+                $nextRecord = $this->parseRow($allContents[$index]);
                 if (sizeof($nextRecord) > 1) 
                 {
                     if ($oauthToken->getId() != null) 
@@ -127,7 +137,7 @@ class FileStore implements TokenStore
                     if ($isRowPresent) 
                     {
                         $this->setMergeData($oauthToken, $nextRecord);
-                        array_splice($allContents, $index, 1, implode(",", $this->setToken($oauthToken)));
+                        array_splice($allContents, $index, 1, $this->formatRow($this->setToken($oauthToken)));
                         break;
                     }
                 }
@@ -145,14 +155,20 @@ class FileStore implements TokenStore
                         throw new SDKException(Constants::TOKEN_STORE, Constants::GET_TOKEN_FILE_ERROR1);
                     }
                 }
+                $row = $this->setToken($oauthToken);
                 if ($oauthToken->getId() == null) 
                 {
                     $newID = $this->generateId($allContents);
-                    $oauthToken->setId($newID);
+                    $row[0] = $newID;
                 }
-                array_push($allContents, implode(",", $this->setToken($oauthToken)));
+                array_push($allContents, $this->formatRow($row));
             }
-            file_put_contents($this->filePath, implode(PHP_EOL, $allContents));
+            $this->writeFile($handle, implode(PHP_EOL, $allContents));
+            // Only a stored ID goes on the token; an unwritten one can be given to another user.
+            if ($newID !== null)
+            {
+                $oauthToken->setId($newID);
+            }
         }
         catch (SDKException $ex)
         {
@@ -162,18 +178,27 @@ class FileStore implements TokenStore
         {
             throw new SDKException(Constants::TOKEN_STORE, Constants::SAVE_TOKEN_FILE_ERROR, null, $ex);
         }
+        finally
+        {
+            if ($handle !== null)
+            {
+                fclose($handle);
+            }
+        }
         return $token;
     }
 
     public function deleteToken($id)
     {
+        $handle = null;
         try 
         {
-            $csvReader = file($this->filePath, FILE_IGNORE_NEW_LINES);
+            $handle = $this->lockFile('c+', LOCK_EX);
+            $csvReader = $this->readLines($handle);
             $isRowPresent = false;
             for ($index = 1; $index < sizeof($csvReader); $index++) 
             {
-                $nextRecord = str_getcsv($csvReader[$index]);
+                $nextRecord = $this->parseRow($csvReader[$index]);
                 if (sizeof($nextRecord) > 1) 
                 {
                     $recordId = $this->getData($nextRecord[0]);
@@ -186,7 +211,7 @@ class FileStore implements TokenStore
             }
             if ($isRowPresent) 
             {
-                file_put_contents($this->filePath, implode("\n", $csvReader));
+                $this->writeFile($handle, implode("\n", $csvReader));
             } 
             else 
             {
@@ -201,6 +226,13 @@ class FileStore implements TokenStore
         {
             throw new SDKException(Constants::TOKEN_STORE, Constants::DELETE_TOKEN_FILE_ERROR, $ex);
         }
+        finally
+        {
+            if ($handle !== null)
+            {
+                fclose($handle);
+            }
+        }
     }
 
     public function getTokens()
@@ -208,10 +240,10 @@ class FileStore implements TokenStore
         $tokens = array();
         try
         {
-            $allContents = file($this->filePath, FILE_IGNORE_NEW_LINES);
+            $allContents = $this->readFile();
             for ($index = 1; $index < sizeof($allContents); $index++)
             {
-                $nextRecord = str_getcsv($allContents[$index]);
+                $nextRecord = $this->parseRow($allContents[$index]);
                 if(sizeof($nextRecord) > 1)
                 {
                     $class = new \ReflectionClass(OAuthToken::class);
@@ -232,7 +264,15 @@ class FileStore implements TokenStore
     {
         try
         {
-            file_put_contents($this->filePath, implode(",", $this->headers));
+            $handle = $this->lockFile('c+', LOCK_EX);
+            try
+            {
+                $this->writeFile($handle, implode(",", $this->headers));
+            }
+            finally
+            {
+                fclose($handle);
+            }
         }
         catch(\Exception $ex)
         {
@@ -244,13 +284,13 @@ class FileStore implements TokenStore
     {
         try 
         {
-            $csvReader = file($this->filePath, FILE_IGNORE_NEW_LINES);
+            $csvReader = $this->readFile();
             $class = new \ReflectionClass(OAuthToken::class);
             $oauthToken = $class->newInstanceWithoutConstructor();
             $isRowPresent = false;
             for ($index = 1; $index < sizeof($csvReader); $index++) 
             {
-                $nextRecord = str_getcsv($csvReader[$index]);
+                $nextRecord = $this->parseRow($csvReader[$index]);
                 if (sizeof($nextRecord) > 1 && $nextRecord[0] == $id) 
                 {
                     $isRowPresent = true;
@@ -270,6 +310,56 @@ class FileStore implements TokenStore
         catch (Exception $e)
         {
             throw new SDKException(Constants::TOKEN_STORE, Constants::GET_TOKEN_BY_ID_FILE_ERROR, $e);
+        }
+    }
+
+    /**
+     * Opens the token file and waits for the lock. Closing the handle releases it.
+     * @throws SDKException
+     */
+    private function lockFile($mode, $lock)
+    {
+        $handle = fopen($this->filePath, $mode);
+        if ($handle === false || !flock($handle, $lock))
+        {
+            throw new SDKException(Constants::TOKEN_STORE, Constants::TOKEN_FILE_ACCESS_ERROR);
+        }
+        return $handle;
+    }
+
+    private function readLines($handle)
+    {
+        $lines = preg_split('/\r?\n/', stream_get_contents($handle));
+        if (end($lines) === '')
+        {
+            array_pop($lines);
+        }
+        return $lines;
+    }
+
+    // A shared lock keeps readers from seeing a half-written file.
+    private function readFile()
+    {
+        $handle = $this->lockFile('r', LOCK_SH);
+        try
+        {
+            return $this->readLines($handle);
+        }
+        finally
+        {
+            fclose($handle);
+        }
+    }
+
+    /**
+     * Replaces the content through the locked handle.
+     * @throws SDKException
+     */
+    private function writeFile($handle, $contents)
+    {
+        if (!rewind($handle) || !ftruncate($handle, 0) || fwrite($handle, $contents) !== strlen($contents) || !fflush($handle))
+        {
+            throw new SDKException(Constants::TOKEN_STORE, Constants::TOKEN_FILE_ACCESS_ERROR);
         }
     }
 
@@ -386,6 +476,79 @@ class FileStore implements TokenStore
 
     }
 
+    /**
+     * Builds one CSV row. Fields containing a comma or quote are quoted
+     * (quotes doubled). Line breaks are rejected, since they would start a
+     * new row in the file.
+     * @throws SDKException
+     */
+    private function formatRow(array $fields)
+    {
+        $cells = array();
+        foreach ($fields as $field)
+        {
+            $value = $field === null ? '' : (string) $field;
+            if (strpbrk($value, "\r\n") !== false)
+            {
+                throw new SDKException(Constants::TOKEN_STORE, Constants::LINE_BREAK_IN_TOKEN_FIELD_ERROR);
+            }
+            if (strpbrk($value, ",\"") !== false)
+            {
+                $value = '"' . str_replace('"', '""', $value) . '"';
+            }
+            $cells[] = $value;
+        }
+        return implode(",", $cells);
+    }
+
+    /**
+     * Parses one row written by formatRow(). A doubled quote inside a quoted
+     * field is a literal quote; backslashes have no special meaning.
+     */
+    private function parseRow($line)
+    {
+        $line = rtrim((string) $line, "\r");
+        $fields = array();
+        $field = '';
+        $inQuotes = false;
+        $length = strlen($line);
+        for ($i = 0; $i < $length; $i++)
+        {
+            $char = $line[$i];
+            if ($inQuotes)
+            {
+                if ($char !== '"')
+                {
+                    $field .= $char;
+                }
+                elseif ($i + 1 < $length && $line[$i + 1] === '"')
+                {
+                    $field .= '"';
+                    $i++;
+                }
+                else
+                {
+                    $inQuotes = false;
+                }
+            }
+            elseif ($char === '"')
+            {
+                $inQuotes = true;
+            }
+            elseif ($char === ',')
+            {
+                $fields[] = $field;
+                $field = '';
+            }
+            else
+            {
+                $field .= $char;
+            }
+        }
+        $fields[] = $field;
+        return $fields;
+    }
+
     private function generateId($allContents)
     {
         $maxValue = 0;
@@ -393,7 +556,7 @@ class FileStore implements TokenStore
         {
             for ($index = 1; $index < sizeof($allContents); $index++)
             {
-                $nextRecord = str_getcsv($allContents[$index]);
+                $nextRecord = $this->parseRow($allContents[$index]);
                 if(sizeof($nextRecord) > 1 && $nextRecord[0] != null && mb_strlen($nextRecord[0] ?? '', 'utf-8'))
                 {
                     if ($maxValue < intval( $nextRecord[0]))

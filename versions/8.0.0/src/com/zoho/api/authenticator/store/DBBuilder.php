@@ -1,6 +1,7 @@
 <?php
 namespace com\zoho\api\authenticator\store;
 
+use com\zoho\crm\api\exception\SDKException;
 use com\zoho\crm\api\util\Constants;
 
 class DBBuilder
@@ -66,6 +67,11 @@ class DBBuilder
     {
         if($tableName != null)
         {
+            // The table name cannot be bound as a parameter, so only allow a plain (optionally schema-qualified) identifier.
+            if (!preg_match('/^[A-Za-z0-9_$]{1,64}(\.[A-Za-z0-9_$]{1,64})?$/D', $tableName))
+            {
+                throw new SDKException(Constants::TOKEN_STORE, Constants::INVALID_TABLE_NAME_ERROR);
+            }
             $this->tableName = $tableName;
         }
         return $this;

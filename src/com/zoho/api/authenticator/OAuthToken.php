@@ -518,7 +518,7 @@ class OAuthToken implements Token
 
     public function revokeRefreshToken(String $refreshToken, String $url)
     {
-        $requestParams = array(Constants::TOKEN => $refreshToken);
+        $requestParams = array("token" => $refreshToken);
         $response = "";
         try
         {
@@ -558,14 +558,14 @@ class OAuthToken implements Token
             $store  = $initializer->getStore();
             $url = $initializer->getEnvironment()->getAccountsUrl();
             $isRevoke = false;
-            $class = new \ReflectionClass(OAuthToken::class);
-            $oauthToken = $class->newInstanceWithoutConstructor();
-            $oauthToken->setId($id);
-            $store->findToken($oauthToken);
+            $oauthToken = $store->findTokenById($id);
             if ($oauthToken != null && $oauthToken->getRefreshToken() != null)
             {
                 $isRevoke = $this->revokeRefreshToken($oauthToken->getRefreshToken(), $url . Constants::REVOKE_URL);
-                SDKLogger::info(Constants::ID . ":" . $id . Constants::REFRESH_TOKEN_REMOVED);
+                if ($isRevoke)
+                {
+                    SDKLogger::info(Constants::ID . ":" . $id . Constants::REFRESH_TOKEN_REMOVED);
+                }
             }
             else{
                 SDKLogger::warn(Constants::ID . ":" . $id . Constants::TOKEN_NOT_FOUND);
