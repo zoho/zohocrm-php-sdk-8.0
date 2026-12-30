@@ -257,7 +257,7 @@ class Constants
     const SET_API_URL_EXCEPTION = "Exception in setting API URL";
     const AUTHENTICATION_EXCEPTION = "Exception in authenticating current request : ";
     const FORM_REQUEST_EXCEPTION = "Exception in forming request body : ";
-    const SDK_VERSION = "7.0.0";
+    const SDK_VERSION = "8.0.0";
     const API_CALL_EXCEPTION = "Exception in current API call execution : ";
     const HTTP = "http";
     const CONTENT_API_URL = "content.zohoapis.com";
@@ -344,7 +344,11 @@ class Constants
     const PHOTO_UPLOAD_ERROR_MESSAGE  = "The given module is not supported in API.";
     const INVALID_MODULE  = "INVALID_MODULE";
     const MYSQL_TABLE_NAME = "oauthtoken";
+    const INVALID_TABLE_NAME_ERROR = "The given DBStore table name is invalid. Use only letters, digits, underscores or dollar signs (max 64 characters), optionally prefixed by a database name and a dot.";
+    const TOKEN_LOOKUP_KEY_ERROR = "The token has no user name, access token, grant token or refresh token to identify its DBStore row.";
     const GET_TOKEN_BY_ID_FILE_ERROR = "Exception in getTokenById - FileStore : Given ID is invalid";
+    const TOKEN_FILE_ACCESS_ERROR = "Exception in FileStore : Unable to lock or write the token file.";
+    const LINE_BREAK_IN_TOKEN_FIELD_ERROR = "Exception in saveToken - FileStore : Token fields must not contain line breaks.";
     const GENERATE_TOKEN_ID_ERROR = "Exception in generateId() - DBStore";
     const MULTI_SELECT_LOOKUP = "multiselectlookup";
     const MULTI_USER_LOOKUP = "multiuserlookup";
@@ -367,6 +371,7 @@ class Constants
     const ENVIRONMENT_ERROR_MESSAGE = "Environment MUST NOT be null.";
     const TOKEN_ERROR_MESSAGE = "Token MUST NOT be null.";
     const STORE_ERROR_MESSAGE = "Store MUST NOT be null.";
+    const WEB_REQUEST_STORE_ERROR_MESSAGE = "Store MUST be set with store() for web requests. The default sdk_tokens.txt would be created in the working directory, which may be publicly downloadable. Use a FileStore path outside the document root or a DBStore.";
     const SDK_CONFIG_ERROR_MESSAGE = "sdkConfig MUST NOT be null.";
     const TAX_NAMESPACE = "com\\zoho\\crm\\api\\record\\Tax";
     const LINEITEM_PRODUCT = "com\\zoho\\crm\\api\\record\\LineItemProduct";

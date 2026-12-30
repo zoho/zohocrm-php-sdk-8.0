@@ -95,6 +95,11 @@ class DBStore implements TokenStore
                     $param = $oauthToken->getRefreshToken();
                 }
             }
+            if ($param === null)
+            {
+                // Nothing to look the token up by.
+                return $token;
+            }
             $query .= " limit 1;";
             $connection = null;
             try
@@ -139,43 +144,49 @@ class DBStore implements TokenStore
             return;
         }
         $oauthToken = $token;
+        $whereColumn = null;
         $param = null;
-        $query = "update " . $this->tableName . " set ";
         if ($oauthToken->getUserSignature() != null)
         {
             $name = $oauthToken->getUserSignature()->getName();
             if ($name != null && strlen($name) > 0)
             {
-                $query .= $this->setToken($oauthToken) . " where user_name = ?";
+                $whereColumn = Constants::USER_NAME;
                 $param = $name;
             }
         }
         elseif ($oauthToken->getAccessToken() != null && strlen($oauthToken->getAccessToken()) > 0 && $oauthToken->getClientId() == null && $oauthToken->getClientSecret() == null)
         {
-            $query .= $this->setToken($oauthToken) . " where access_token = ?";
+            $whereColumn = Constants::ACCESS_TOKEN;
             $param = $oauthToken->getAccessToken();
         }
         elseif ((($oauthToken->getRefreshToken() != null && strlen($oauthToken->getRefreshToken()) > 0) || ($oauthToken->getGrantToken() != null && strlen($oauthToken->getGrantToken()) > 0)) && $oauthToken->getClientId() != null && $oauthToken->getClientSecret() != null)
         {
             if ($oauthToken->getGrantToken() != null && strlen($oauthToken->getGrantToken()) > 0)
             {
-                $query .= $this->setToken($oauthToken) . " where grant_token = ?";
+                $whereColumn = Constants::GRANT_TOKEN;
                 $param = $oauthToken->getGrantToken();
             }
             else if ($oauthToken->getRefreshToken() != null && strlen($oauthToken->getRefreshToken())> 0)
             {
-                $query .= $this->setToken($oauthToken) . " where refresh_token = ?";
+                $whereColumn = Constants::REFRESH_TOKEN;
                 $param = $oauthToken->getRefreshToken();
             }
         }
-        $query .= " limit 1";
+        if ($param === null)
+        {
+            throw new SDKException(Constants::TOKEN_STORE, Constants::SAVE_TOKEN_DB_ERROR . Constants::TOKEN_LOOKUP_KEY_ERROR);
+        }
+        $values = array();
+        $query = $this->buildUpdateQuery($oauthToken, $whereColumn, $values);
         $connection = null;
         try
         {
             $rowaffected = false;
             $connection = $this->getMysqlConnection();
             $stmt  = $connection->prepare($query);
-            $stmt->bind_param('s', $param);
+            array_push($values, $param);
+            $stmt->bind_param(str_repeat('s', count($values)), ...$values);
             $stmt->execute();
             if ($stmt->affected_rows > 0)
             {
@@ -190,15 +201,21 @@ class DBStore implements TokenStore
                         throw new SDKException(Constants::TOKEN_STORE, Constants::GET_TOKEN_DB_ERROR1);
                     }
                 }
-                if ($oauthToken->getId() == null)
+                $isNewId = $oauthToken->getId() == null;
+                $id = $isNewId ? strval($this->generateId()) : $oauthToken->getId();
+                $insertQuery = "insert into " . $this->tableName . "(id,user_name,client_id,client_secret,refresh_token,access_token,grant_token,expiry_time,redirect_url,api_domain) values(?,?,?,?,?,?,?,?,?,?)";
+                if (!$isNewId)
                 {
-                    $newId = strval($this->generateId());
-                    $oauthToken->setId($newId);
+                    // Only a caller-supplied ID may replace its own row; a freshly generated ID must never overwrite one.
+                    $insertQuery .= " on duplicate key update user_name=values(user_name),client_id=values(client_id),client_secret=values(client_secret),refresh_token=values(refresh_token),access_token=values(access_token),grant_token=values(grant_token),expiry_time=values(expiry_time),redirect_url=values(redirect_url),api_domain=values(api_domain)";
                 }
                 try
                 {
-                    $stmt = mysqli_prepare($connection,	"insert into " . $this->tableName . "(id,user_name,client_id,client_secret,refresh_token,access_token,grant_token,expiry_time,redirect_url,api_domain) values(?,?,?,?,?,?,?,?,?,?) on duplicate key update user_name=values(user_name),client_id=values(client_id),client_secret=values(client_secret),refresh_token=values(refresh_token),access_token=values(access_token),grant_token=values(grant_token),expiry_time=values(expiry_time),redirect_url=values(redirect_url),api_domain=values(api_domain);");
-                    $id = $oauthToken->getId();
+                    $stmt = mysqli_prepare($connection, $insertQuery . ";");
+                    if (!$stmt)
+                    {
+                        throw new \Exception($connection->error);
+                    }
                     $user_name = $oauthToken->getUserSignature() != null ? $oauthToken->getUserSignature()->getName() : null;
                     $clientId = $oauthToken->getClientId();
                     $clientSecret = $oauthToken->getClientSecret();
@@ -209,7 +226,13 @@ class DBStore implements TokenStore
                     $redirectURL = $oauthToken->getRedirectURL();
                     $apiDomain = $oauthToken->getAPIDomain();
                     $stmt->bind_param('ssssssssss', $id, $user_name, $clientId, $clientSecret, $refreshToken, $accessToken, $grantToken, $expiresIn, $redirectURL, $apiDomain);
-                    $stmt->execute();
+                    // Before PHP 8.1, mysqli reports a failed insert only through the return value.
+                    if (!$stmt->execute())
+                    {
+                        throw new \Exception($stmt->error);
+                    }
+                    // Set the ID only once the row exists: after a failed insert it can belong to another user.
+                    $oauthToken->setId($id);
                 }
                 catch (Exception $ex)
                 {
@@ -464,79 +487,59 @@ class DBStore implements TokenStore
         }
     }
 
-    private function setToken(OAuthToken $oauthToken)
+    /**
+     * Builds a fully parameterised UPDATE statement. Column names only come from the
+     * fixed allowlist below; every value (SET and WHERE) is bound as a parameter.
+     * The SET values are appended to $values; the caller appends the WHERE value.
+     */
+    private function buildUpdateQuery(OAuthToken $oauthToken, $whereColumn, array &$values)
     {
-        $query = array();
-        if ($oauthToken->getUserSignature() != null)
+        $name = $oauthToken->getUserSignature() != null ? $oauthToken->getUserSignature()->getName() : null;
+        $columns = array(
+            Constants::USER_NAME => ($name != null && strlen($name) > 0) ? $name : null,
+            Constants::CLIENT_ID => $oauthToken->getClientId(),
+            Constants::CLIENT_SECRET => $oauthToken->getClientSecret(),
+            Constants::REFRESH_TOKEN => $oauthToken->getRefreshToken(),
+            Constants::ACCESS_TOKEN => $oauthToken->getAccessToken(),
+            Constants::GRANT_TOKEN => $oauthToken->getGrantToken(),
+            Constants::EXPIRY_TIME => $oauthToken->getExpiresIn(),
+            Constants::REDIRECT_URL => $oauthToken->getRedirectURL(),
+            Constants::API_DOMAIN => $oauthToken->getAPIDomain()
+        );
+        if (!array_key_exists($whereColumn, $columns))
         {
-            $name = $oauthToken->getUserSignature()->getName();
-            if ($name != null && strlen($name) > 0)
+            throw new SDKException(Constants::TOKEN_STORE, Constants::SAVE_TOKEN_DB_ERROR . Constants::TOKEN_LOOKUP_KEY_ERROR);
+        }
+        $assignments = array();
+        foreach ($columns as $column => $value)
+        {
+            if ($value != null)
             {
-                array_push($query, $this->setTokenInfo(Constants::USER_NAME, $name));
+                array_push($assignments, $column . " = ?");
+                array_push($values, strval($value));
             }
         }
-        if ($oauthToken->getClientId() != null)
+        if (count($assignments) == 0)
         {
-            array_push($query, $this->setTokenInfo(Constants::CLIENT_ID, $oauthToken->getClientId()));
+            throw new SDKException(Constants::TOKEN_STORE, Constants::SAVE_TOKEN_DB_ERROR . Constants::TOKEN_LOOKUP_KEY_ERROR);
         }
-        if ($oauthToken->getClientSecret() != null)
-        {
-            array_push($query, $this->setTokenInfo(Constants::CLIENT_SECRET, $oauthToken->getClientSecret()));
-        }
-        if ($oauthToken->getRefreshToken() != null)
-        {
-            array_push($query, $this->setTokenInfo(Constants::REFRESH_TOKEN, $oauthToken->getRefreshToken()));
-        }
-        if ($oauthToken->getAccessToken() != null)
-        {
-            array_push($query, $this->setTokenInfo(Constants::ACCESS_TOKEN, $oauthToken->getAccessToken()));
-        }
-        if ($oauthToken->getGrantToken() != null)
-        {
-            array_push($query, $this->setTokenInfo(Constants::GRANT_TOKEN, $oauthToken->getGrantToken()));
-        }
-        if ($oauthToken->getExpiresIn() != null)
-        {
-            array_push($query, $this->setTokenInfo(Constants::EXPIRY_TIME, $oauthToken->getExpiresIn()));
-        }
-        if ($oauthToken->getRedirectURL() != null)
-        {
-            array_push($query, $this->setTokenInfo(Constants::REDIRECT_URL, $oauthToken->getRedirectURL()));
-        }
-        if ($oauthToken->getAPIDomain() != null)
-		{
-            array_push($query, $this->setTokenInfo(Constants::API_DOMAIN, $oauthToken->getAPIDomain()));
-		}
-        return join(",", $query);
-    }
-
-    public function setTokenInfo($key, $value)
-    {
-        return $key . "='" . $value . "'";
+        return implode(" ", array("update", $this->tableName, "set", implode(", ", $assignments), "where", $whereColumn, "= ? limit 1"));
     }
 
     private function generateId()
     {
-        $id = 0;
         $connection = null;
         try
         {
             $connection = $this->getMysqlConnection();
-            $query = "select coalesce(max(id), 0) as id from " . $this->tableName . ";";
+            // id is a varchar column: compare numerically, otherwise "9" > "10" and IDs get reused.
+            $query = "select coalesce(max(cast(id as unsigned)), 0) as id from " . $this->tableName . ";";
             $result = mysqli_query($connection, $query);
             if (!$result)
             {
-                return $id;
+                throw new \Exception($connection->error);
             }
-            do
-            {
-                $max = $this->getMax($result);
-                if ($max != null)
-                {
-                    return $max + 1;
-                }
-            }
-            while (next($result));
+            return (int) $this->getMax($result) + 1;
         }
         catch (Exception $ex)
         {

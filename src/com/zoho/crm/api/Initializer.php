@@ -69,7 +69,6 @@ class Initializer
             {
                 throw new SDKException(Constants::JSON_DETAILS_ERROR, null, null, $ex);
             }
-            self::$initializer = new Initializer();
             $initializer = new Initializer();
             $initializer->environment = $environment;
             $initializer->store = $store;
@@ -77,13 +76,12 @@ class Initializer
             $initializer->resourcePath = $resourcePath;
             $initializer->requestProxy = $proxy;
             $initializer->token = $token;
+            // Activate before generating the token so OAuthToken::getToken() uses this user's store and environment.
             self::$initializer = $initializer;
             if ($token != null)
             {
                 $token->generateToken();
             }
-            $initializer->token = $token;
-            self::$initializer = $initializer;
             SDKLogger::info(Constants::INITIALIZATION_SUCCESSFUL . $initializer->toString());
         }
         catch(SDKException $e)

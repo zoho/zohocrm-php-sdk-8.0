@@ -43,7 +43,14 @@ class InitializeBuilder
         Utility::assertNotNull($this->token, $this->errorMessage, Constants::TOKEN_ERROR_MESSAGE);
         if(is_null($this->store))
         {
-            $this->store = new FileStore(getcwd() . DIRECTORY_SEPARATOR . Constants::TOKEN_FILE);
+            $tokenFile = getcwd() . DIRECTORY_SEPARATOR . Constants::TOKEN_FILE;
+            // Under a web server the working directory is usually the document root, so a newly
+            // created token file could be downloaded. Only reuse a file that already exists there.
+            if(self::isWebRequest() && !is_file($tokenFile))
+            {
+                throw new SDKException($this->errorMessage, Constants::WEB_REQUEST_STORE_ERROR_MESSAGE);
+            }
+            $this->store = new FileStore($tokenFile);
         }
         if(is_null($this->sdkConfig))
         {
@@ -103,6 +110,11 @@ class InitializeBuilder
         }
         $this->resourcePath = $resourcePath;
         return $this;
+    }
+
+    private static function isWebRequest()
+    {
+        return !in_array(PHP_SAPI, array('cli', 'phpdbg', 'embed'), true);
     }
 
     public function store(TokenStore $store)
